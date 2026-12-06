@@ -16,7 +16,7 @@ from app import (
 )
 
 
-st.set_page_config(page_title="Sahulat - Smart Booking Assistant", page_icon="🛠️", layout="wide")
+st.set_page_config(page_title="Sahulat - Smart Service Provider", page_icon="🛠️", layout="wide")
 
 st.markdown(
     """
