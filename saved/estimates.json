@@ -1,0 +1,91 @@
+[
+  {
+    "estimate_id": "EST-20261206113347025772",
+    "saved_at": "2026-12-06T11:33:47",
+    "service": {
+      "service_id": "S011",
+      "service_name": "Electricity Bill",
+      "category": "Bills & Top-ups",
+      "min_price_pkr": 2000,
+      "max_price_pkr": 25000
+    },
+    "area": "Clifton",
+    "provider": {
+      "provider_id": "P0127",
+      "provider_name": "Usman Malik",
+      "rating_avg": 4.13,
+      "years_experience": 7,
+      "verified": true
+    }
+  },
+  {
+    "estimate_id": "EST-20261206113405992262",
+    "saved_at": "2026-12-06T11:34:05",
+    "service": {
+      "service_id": "S001",
+      "service_name": "AC Repair",
+      "category": "Home Services",
+      "min_price_pkr": 2500,
+      "max_price_pkr": 6000
+    },
+    "area": "Korangi",
+    "provider": {
+      "provider_id": "P0042",
+      "provider_name": "Junaid Memon",
+      "rating_avg": 3.51,
+      "years_experience": 12,
+      "verified": false
+    }
+  },
+  {
+    "estimate_id": "EST-20261206114129965937",
+    "saved_at": "2026-12-06T11:41:29",
+    "service": {
+      "service_id": "S017",
+      "service_name": "Coding Class",
+      "category": "Education",
+      "min_price_pkr": 4000,
+      "max_price_pkr": 15000
+    },
+    "area": "PECHS",
+    "provider": null
+  },
+  {
+    "estimate_id": "EST-20261206114241886342",
+    "saved_at": "2026-12-06T11:42:41",
+    "service": {
+      "service_id": "S013",
+      "service_name": "Internet Bill",
+      "category": "Bills & Top-ups",
+      "min_price_pkr": 2500,
+      "max_price_pkr": 6000
+    },
+    "area": "FB Area",
+    "provider": {
+      "provider_id": "P0115",
+      "provider_name": "Anum Mirza",
+      "rating_avg": 3.3,
+      "years_experience": 15,
+      "verified": true
+    }
+  },
+  {
+    "estimate_id": "EST-20261206123504545749",
+    "saved_at": "2026-12-06T12:35:04",
+    "service": {
+      "service_id": "S016",
+      "service_name": "Quran Tutor",
+      "category": "Education",
+      "min_price_pkr": 2500,
+      "max_price_pkr": 8000
+    },
+    "area": "Gulshan-e-Iqbal",
+    "provider": {
+      "provider_id": "P0048",
+      "provider_name": "Amna Khan",
+      "rating_avg": 4.92,
+      "years_experience": 3,
+      "verified": true
+    }
+  }
+]
