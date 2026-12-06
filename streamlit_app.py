@@ -100,7 +100,7 @@ st.markdown(
 st.markdown(
     """
     <div class="sahulat-header">
-        <h1>Sahulat Smart Booking Assistant</h1>
+        <h1>Sahulat Smart Service Provider</h1>
         <p>Find trusted Karachi service providers, see real price ranges, and save an estimate for later.</p>
     </div>
     """,
