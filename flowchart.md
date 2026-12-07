@@ -1,146 +1,179 @@
-# Sahulat Smart Booking Assistant ? Flowcharts
+# Sahulat – Smart Service Provider Flowcharts
 
-This document contains two flowcharts:
-1. **Original CLI flowchart** (the existing terminal app logic in `app.py`) - kept as-is.
-2. **Streamlit flowchart** (new web UI) - shows how the Streamlit app calls the same Python business logic from `app.py`.
+This document describes the upgraded application flow. The web app has 10 pages and a complete booking request workflow. All business logic is shared from `app.py`, and all user data is stored locally in JSON files.
 
 ---
 
-## 1) CLI Version Flowchart (original, kept)
-
-This flowchart mirrors the actual logic in `app.py`. It includes service selection, area selection, price estimation, provider matching and ranking, provider selection, JSON saving, viewing saved estimates, invalid-input loops, and the no-provider-match branch.
+## 1) Overall Application Flow
 
 ```mermaid
 flowchart TD
-    Start([Start]) --> LoadData[Load services.csv and providers.csv]
-    LoadData --> DataOK{Files exist and columns valid?}
-    DataOK -- No --> ShowError[Show friendly error message]
-    ShowError --> End([End])
+    Start([User opens Sahulat]) --> LoadCSS[Apply Sahulat theme and sidebar]
+    LoadCSS --> Init[Initialize session state]
+    Init --> EnsureFiles[Create bookings.json and customers.json if missing]
+    EnsureFiles --> LoadData[Load services.csv and providers.csv]
+    LoadData --> DataOK{Files exist and expected columns are present?}
+    DataOK -- No --> DataError[Show friendly error and stop page safely]
+    DataOK -- Yes --> CleanData[Validate and clean data types]
+    CleanData --> Areas[Build Karachi area list]
+    Areas --> Nav{Sidebar page selected}
 
-    DataOK -- Yes --> CleanData[Clean and convert data types]
-    CleanData --> MainMenu[Show main menu]
+    Nav -- Home --> Home[Search, categories, popular services, featured providers]
+    Nav -- All Services --> AllServices[Search and filter service cards]
+    Nav -- Find a Provider --> FindProvider[Match, filter and rank providers]
+    Nav -- Book a Service --> Booking[Booking request wizard]
+    Nav -- My Bookings --> MyBookings[Search, filter and cancel Pending requests]
+    Nav -- Booking History --> History[View finished and cancelled bookings]
+    Nav -- Saved Estimates --> Estimates[View preserved estimates.json records]
+    Nav -- My Profile --> Profile[Save local profile and addresses]
+    Nav -- Help and Support --> Help[FAQ and honest support notes]
+    Nav -- About Sahulat --> About[Scope, limitations and AI declaration]
 
-    MainMenu --> MenuChoice{Menu choice}
-    MenuChoice -- "1: Find provider" --> ShowServices[Show all services grouped by category]
-    MenuChoice -- "2: View saved estimates" --> LoadEstimates[Load estimates.json safely]
-    MenuChoice -- "3: Exit" --> End
-    MenuChoice -- Invalid --> InvalidMenu[Show invalid option message]
-    InvalidMenu --> MainMenu
+    Home --> Action{User action}
+    AllServices --> Action
+    FindProvider --> Action
+    MyBookings --> Action
+    History --> Action
+    Estimates --> Action
+    Profile --> Action
+    Help --> Action
+    About --> Action
 
-    ShowServices --> ChooseService{Choose service by number or ID}
-    ChooseService -- "b = back" --> MainMenu
-    ChooseService -- Invalid --> InvalidService[Show invalid service message]
-    InvalidService --> ChooseService
-    ChooseService -- Valid --> ShowAreas[Build area list by splitting areas_served on semicolon]
-
-    ShowAreas --> ChooseArea{Choose area by number or name}
-    ChooseArea -- "b = back" --> MainMenu
-    ChooseArea -- Invalid --> InvalidArea[Show invalid area message]
-    InvalidArea --> ChooseArea
-    ChooseArea -- Valid --> ShowPrice[Show service min and max price in PKR]
-
-    ShowPrice --> MatchProviders[Match providers by service_id and area, case-insensitive]
-    MatchProviders --> RankProviders[Rank: verified first, then rating, then experience]
-    RankProviders --> HasMatch{Any matching provider?}
-
-    HasMatch -- No --> NoMatch[Show no providers cover this area message]
-    NoMatch --> SavePriceOnly{Save price-only estimate? y/n}
-    SavePriceOnly -- Yes --> BuildNoProvider[Build record with provider = null]
-    SavePriceOnly -- No --> MainMenu
-
-    HasMatch -- Yes --> DisplayProviders[Display ranked providers with rating, experience, verification]
-    DisplayProviders --> ChooseProvider{Choose provider}
-    ChooseProvider -- "b = cancel" --> MainMenu
-    ChooseProvider -- Invalid --> InvalidProvider[Show invalid provider message]
-    InvalidProvider --> ChooseProvider
-    ChooseProvider -- "none" --> BuildNoProvider
-    ChooseProvider -- Provider number --> BuildWithProvider[Build record with chosen provider]
-
-    BuildNoProvider --> SaveJSON[Append record to saved/estimates.json]
-    BuildWithProvider --> SaveJSON
-    SaveJSON --> SaveResult{Save successful?}
-    SaveResult -- Yes --> SavedMessage[Show estimate saved message]
-    SaveResult -- No --> SaveError[Show save error message]
-    SavedMessage --> MainMenu
-    SaveError --> MainMenu
-
-    LoadEstimates --> EstimatesEmpty{Any saved estimates?}
-    EstimatesEmpty -- No --> NoEstimates[Show no saved estimates message]
-    EstimatesEmpty -- Yes --> ShowEstimates[Print each saved estimate]
-    NoEstimates --> MainMenu
-    ShowEstimates --> MainMenu
+    Action -- Book now / Book this provider / Start from estimate --> Booking
+    Action -- Cancel a Pending booking --> CancelFlow[Update status to Cancelled]
+    Action -- Save profile or address --> ProfileSave[Write customers.json safely]
+    Action -- Save estimate --> EstimateSave[Write estimates.json safely]
+    CancelFlow --> MyBookings
+    ProfileSave --> Profile
+    EstimateSave --> Estimates
 ```
-
-### Notes on error handling (CLI)
-
-- `load_data()` stops safely if either CSV file is missing, empty, or cannot be read.
-- `validate_columns()` stops safely if required columns are missing.
-- `load_estimates()` returns an empty list when `estimates.json` is missing, empty, corrupted, or not a list. This covers both **viewing** and **saving** because `save_estimate()` calls `load_estimates()` first.
-- Invalid input at the menu, service, area, or provider prompts does not crash the app; the user is asked again.
-- When no provider matches, the user can still save a price-only estimate with `"provider": null`.
 
 ---
 
-## 2) Streamlit Version Flowchart (new)
-
-This flowchart shows the web UI flow in `streamlit_app.py`. The important point: **Streamlit handles the UI, but it calls the existing business logic functions from `app.py`** (no duplicated matching/ranking/save logic).
+## 2) Complete Booking Request Workflow
 
 ```mermaid
 flowchart TD
-    SStart([User opens Streamlit app]) --> UI[Streamlit UI: show Sahulat header and note\nno live availability]
-    UI --> Load[Call app.py: load_data()]
-    Load --> Valid{Data loaded and columns valid?\nvalidate_columns()}
-    Valid -- No --> Err[Show st.error and stop]
-    Valid -- Yes --> Clean[Call app.py: clean_data()]
-    Clean --> Areas[Call app.py: get_area_list(providers_df)]
-    Areas --> Controls[Show dropdowns: service + Karachi area]
+    BStart([Open Book a Service]) --> BState[Read booking step and draft from session state]
+    BState --> Step1
 
-    Controls --> Find{User clicks Find Providers?}
-    Find -- No --> SavedSection[Show Saved Estimates section]
-    Find -- Yes --> State[Store selection in st.session_state]
-    State --> Price[Show real min/max price from selected service row]
-    Price --> Match[Call app.py: find_matching_providers()]
-    Match --> Rank[Call app.py: rank_providers()]
-    Rank --> HasMatch{Any matching provider?}
+    Step1[Step 1: Choose service and Karachi area] --> Step1Valid{Selections valid?}
+    Step1Valid -- No --> Step1Error[Show error and stay on step]
+    Step1Error --> Step1
+    Step1Valid -- Yes --> Step1Store[Store service and area]
+    Step1Store --> Step2
 
-    HasMatch -- No --> NoMatchMsg[Show no-provider message]
-    NoMatchMsg --> SaveNoProvBtn{Click Save Estimate Without Provider?}
-    SaveNoProvBtn -- Yes --> Dup1{Same selection already saved in session?}
-    Dup1 -- Yes --> Already1[Show 'already saved' message]
-    Dup1 -- No --> Build1[Call app.py: build_estimate_record(service, area, None)]
-    Build1 --> Save1[Call app.py: save_estimate(ESTIMATES_PATH, record)]
-    Save1 --> Msg1[Show success/error message]
+    Step2[Step 2: Find matching providers] --> Match[Filter by service_id and area]
+    Match --> Rank[Rank: verified, rating, experience, provider_id]
+    Rank --> HasProviders{Any providers?}
+    HasProviders -- No --> NoProvider[Show no-match warning]
+    NoProvider --> ProviderChoice
+    HasProviders -- Yes --> ShowProviders[Show real provider cards]
+    ShowProviders --> ProviderChoice[Customer chooses provider or No specific provider]
+    ProviderChoice --> Step3
 
-    HasMatch -- Yes --> Cards[Display provider cards\nname, ID, rating, experience, verified]
-    Cards --> Pick[User picks provider or 'Save without selecting a provider']
-    Pick --> SaveBtn{Click Save Estimate?}
-    SaveBtn -- Yes --> Dup2{Same selection already saved in session?}
-    Dup2 -- Yes --> Already2[Show 'already saved' message]
-    Dup2 -- No --> Build2[Call app.py: build_estimate_record(service, area, provider_row or None)]
-    Build2 --> Save2[Call app.py: save_estimate(ESTIMATES_PATH, record)]
-    Save2 --> Msg2[Show success/error message]
+    Step3[Step 3: Customer details] --> ValidateCustomer{Name, phone, email, area and address valid?}
+    ValidateCustomer -- No --> CustomerErrors[Show field errors and stay on step]
+    CustomerErrors --> Step3
+    ValidateCustomer -- Yes --> StoreCustomer[Store customer details]
+    StoreCustomer --> Step4
 
-    Msg1 --> SavedSection
-    Msg2 --> SavedSection
-    Already1 --> SavedSection
-    Already2 --> SavedSection
-    SaveNoProvBtn -- No --> SavedSection
-    SaveBtn -- No --> SavedSection
+    Step4[Step 4: Appointment details] --> ValidateAppt{Date today/future and description provided?}
+    ValidateAppt -- No --> ApptErrors[Show date/description errors and stay on step]
+    ApptErrors --> Step4
+    ValidateAppt -- Yes --> StoreAppt[Store date, time, description and instructions]
+    StoreAppt --> Step5
 
-    SavedSection --> LoadSaved[Call app.py: load_estimates(ESTIMATES_PATH)]
-    LoadSaved --> ShowSaved[Display saved estimate records in expanders]
-    ShowSaved --> Rerun([Streamlit reruns script on next user action])
+    Step5[Step 5: Review summary] --> Summary[Show customer, service, provider, area, address, date, time, price and Pending status]
+    Summary --> Confirm{Confirm Booking Request?}
+    Confirm -- Back --> Step4
+    Confirm -- No --> Summary
+
+    Confirm -- Yes --> Revalidate{Phone and appointment date still valid?}
+    Revalidate -- No --> SummaryError[Show error and stay on summary]
+    SummaryError --> Summary
+    Revalidate -- Yes --> Duplicate{Same active booking already exists?}
+    Duplicate -- Yes --> DuplicateError[Show existing booking ID and do not save]
+    DuplicateError --> Summary
+    Duplicate -- No --> GenerateID[Generate unique booking ID]
+    GenerateID --> SaveBooking[Append booking to saved/bookings.json atomically]
+    SaveBooking --> SaveOK{Save successful?}
+    SaveOK -- No --> SaveError[Show save error and stay on summary]
+    SaveError --> Summary
+    SaveOK -- Yes --> Step6
+
+    Step6[Step 6: Confirmation screen] --> ShowConfirmation[Show booking ID, summary and Pending status]
+    ShowConfirmation --> AwaitNote[Explain the request awaits provider confirmation]
+    AwaitNote --> AfterAction{Next action}
+    AfterAction -- View My Bookings --> MyBookingsPage[Open My Bookings]
+    AfterAction -- Book Another Service --> NewBooking[Reset wizard and open Book a Service]
 ```
 
-### How Streamlit uses `app.py` (shared business logic)
+---
 
-`streamlit_app.py` imports and calls these existing functions/constants from `app.py`:
+## 3) Booking Persistence and Cancellation
 
-- `load_data()`, `validate_columns()`, `clean_data()` - load and prepare CSV data
-- `get_area_list()` - build Karachi area dropdown values
-- `find_matching_providers()`, `rank_providers()` - match and rank providers (same rules as CLI)
-- `build_estimate_record()` - create the estimate record from real data
-- `save_estimate()`, `load_estimates()` - write/read `saved/estimates.json`
-- `ESTIMATES_PATH`, `SERVICE_COLUMNS`, `PROVIDER_COLUMNS` - same paths/expected columns
+```mermaid
+flowchart TD
+    CStart([Booking action]) --> ReadFile[Read saved/bookings.json with safe JSON reader]
+    ReadFile --> FileOK{Valid JSON list?}
+    FileOK -- Missing or empty --> EmptyList[Use empty booking list]
+    FileOK -- Corrupt --> Backup[Move corrupt file aside as .corrupt-TIMESTAMP]
+    Backup --> EmptyList
+    FileOK -- Yes --> Bookings[Use existing booking records]
 
-This means the web UI is new, but the core booking/estimate logic stays consistent with the original CLI app.
+    EmptyList --> CreateAction
+    Bookings --> CreateAction{Create or cancel?}
+
+    CreateAction -- Create --> Fingerprint[Build duplicate fingerprint]
+    Fingerprint --> CheckDup{Same active request exists?}
+    CheckDup -- Yes --> RejectDup[Return existing booking ID and message]
+    CheckDup -- No --> NewID[Generate unique BK- ID]
+    NewID --> Append[Append Pending record with status history]
+    Append --> AtomicWrite[Write temp file then atomic replace]
+    AtomicWrite --> CreateResult{Write successful?}
+    CreateResult -- Yes --> Created[Show confirmation screen]
+    CreateResult -- No --> CreateError[Show save error]
+
+    CreateAction -- Cancel --> FindID[Find booking by ID]
+    FindID --> Found{Booking found?}
+    Found -- No --> NotFound[Show Booking ID not found]
+    Found -- Yes --> IsPending{Status is Pending?}
+    IsPending -- No --> NotAllowed[Only Pending requests can be cancelled]
+    IsPending -- Yes --> SetCancelled[Set status Cancelled and add history entry]
+    SetCancelled --> AtomicWrite
+```
+
+---
+
+## 4) JSON Error Handling
+
+```mermaid
+flowchart TD
+    JStart([Read a JSON file]) --> Exists{File exists?}
+    Exists -- No --> DefaultEmpty[Return empty list or dictionary]
+    Exists -- Yes --> Readable{Can be opened?}
+    Readable -- No --> ReadError[Return readable error message]
+    Readable -- Yes --> Empty{File is empty?}
+    Empty -- Yes --> DefaultEmpty
+    Empty -- No --> Parse{Valid JSON?}
+    Parse -- No --> InvalidError[Return invalid JSON error]
+    Parse -- Wrong shape --> ShapeError[Return wrong format error]
+    Parse -- Yes --> ReturnData[Return parsed data]
+
+    DefaultEmpty --> Caller[Caller shows info/error without crashing]
+    ReadError --> Caller
+    InvalidError --> Caller
+    ShapeError --> Caller
+    ReturnData --> Caller
+```
+
+---
+
+## Notes
+
+- The Streamlit UI never duplicates CSV matching, ranking, estimate, booking, or profile logic; it calls the shared functions in `app.py`.
+- The sidebar uses a page request token so buttons can navigate safely without modifying an already-created widget key.
+- The booking ID includes a timestamp and random digits, and is checked against existing IDs.
+- Only Pending bookings can be cancelled locally. Confirmation and completion are intentionally not available because they would require a real provider system.
+- Missing or corrupted JSON never crashes the app. Corrupted booking/profile files are backed up before a fresh file is used.

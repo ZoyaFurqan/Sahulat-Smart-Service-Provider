@@ -87,5 +87,24 @@
       "years_experience": 3,
       "verified": true
     }
+  },
+  {
+    "estimate_id": "EST-20261206162911052725",
+    "saved_at": "2026-12-06T16:29:11",
+    "service": {
+      "service_id": "S003",
+      "service_name": "Plumber",
+      "category": "Home Services",
+      "min_price_pkr": 700,
+      "max_price_pkr": 2800
+    },
+    "area": "Malir",
+    "provider": {
+      "provider_id": "P0139",
+      "provider_name": "Saad Siddiqui",
+      "rating_avg": 3.26,
+      "years_experience": 14,
+      "verified": true
+    }
   }
 ]

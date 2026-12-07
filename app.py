@@ -1,28 +1,48 @@
 """
-Sahulat - Karachi Service Provider Finder
+Sahulat - Smart Service Provider
 
-This program lets a user:
-  1. Browse the services listed in data/services.csv
-  2. Pick a service and a Karachi area
-  3. See providers (from data/providers.csv) who cover that area
-  4. Save an estimate (with or without a chosen provider) to saved/estimates.json
-  5. View previously saved estimates
+This file holds the shared business logic used by both the original CLI and
+the Streamlit web application, plus the original terminal menu.
 
-The program only uses data that exists in the CSV files. It never invents
-prices, providers, ratings or availability.
+Shared logic:
+  1. Load, validate and clean the CSV datasets.
+  2. Build the Karachi area list.
+  3. Match and rank providers by service, area, verification, rating and
+     experience.
+  4. Build, save and load estimates in saved/estimates.json.
+  5. Validate input and create/cancel booking requests in saved/bookings.json.
+  6. Save and load a local prototype profile in saved/customers.json.
+
+The application only uses data that exists in the CSV files. It never invents
+prices, providers, ratings or availability. Booking requests start as
+Pending and are not confirmed by real providers in this prototype.
 """
 
 import json
 import os
-from datetime import datetime
+import random
+import re
+import string
+from datetime import date, datetime
 
 import pandas as pd
 
 
-# File locations (relative to the folder this script is run from).
-SERVICES_PATH = os.path.join("data", "services.csv")
-PROVIDERS_PATH = os.path.join("data", "providers.csv")
-ESTIMATES_PATH = os.path.join("saved", "estimates.json")
+# File locations are built from the folder that contains this file, so the
+# application works no matter which directory it is launched from (this is
+# important for Streamlit Community Cloud and other deployments).
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+SAVED_DIR = os.path.join(BASE_DIR, "saved")
+
+SERVICES_PATH = os.path.join(DATA_DIR, "services.csv")
+PROVIDERS_PATH = os.path.join(DATA_DIR, "providers.csv")
+ESTIMATES_PATH = os.path.join(SAVED_DIR, "estimates.json")
+BOOKINGS_PATH = os.path.join(SAVED_DIR, "bookings.json")
+CUSTOMERS_PATH = os.path.join(SAVED_DIR, "customers.json")
+
+# Booking statuses used by the prototype. Only local cancellation is allowed.
+BOOKING_STATUSES = ("Pending", "Confirmed", "Completed", "Cancelled")
 
 # The exact columns we expect in each CSV file.
 SERVICE_COLUMNS = [
@@ -50,29 +70,47 @@ PROVIDER_COLUMNS = [
 # Loading and cleaning the data
 # ---------------------------------------------------------------------------
 
+def load_data_with_status():
+    """Load both CSV files and also return a friendly error message.
+
+    Returns (services_df, providers_df, error_message). When everything is
+    fine, error_message is an empty string. This version is used by the web
+    app so it can show the problem without printing to the terminal.
+    """
+    # Check both files exist before trying to open them.
+    for path in (SERVICES_PATH, PROVIDERS_PATH):
+        if not os.path.exists(path):
+            return None, None, (
+                "Required data file not found: {}".format(path))
+
+    try:
+        services_df = pd.read_csv(SERVICES_PATH)
+        providers_df = pd.read_csv(PROVIDERS_PATH)
+    except pd.errors.EmptyDataError:
+        return None, None, "One of the CSV data files is empty."
+    except Exception as error:
+        return None, None, (
+            "Could not read the CSV data files: {}".format(error))
+
+    return services_df, providers_df, ""
+
+
 def load_data():
     """Load both CSV files into Pandas DataFrames.
 
     Returns (services_df, providers_df). If a file is missing, empty or
     cannot be read, prints a friendly message and returns (None, None).
     """
-    # Check both files exist before trying to open them.
-    for path in (SERVICES_PATH, PROVIDERS_PATH):
-        if not os.path.exists(path):
-            print("Error: required file not found -> {}".format(path))
-            return None, None
-
-    try:
-        services_df = pd.read_csv(SERVICES_PATH)
-        providers_df = pd.read_csv(PROVIDERS_PATH)
-    except pd.errors.EmptyDataError:
-        print("Error: one of the CSV files is empty.")
+    services_df, providers_df, error = load_data_with_status()
+    if error:
+        print("Error: {}".format(error))
         return None, None
-    except Exception as error:
-        print("Error while reading the CSV files: {}".format(error))
-        return None, None
-
     return services_df, providers_df
+
+
+def missing_columns(df, required):
+    """Return the required columns that are not present in the DataFrame."""
+    return [column for column in required if column not in df.columns]
 
 
 def validate_columns(df, required, filename):
@@ -81,7 +119,7 @@ def validate_columns(df, required, filename):
     Returns True if everything is present, otherwise prints the missing
     column names and returns False.
     """
-    missing = [column for column in required if column not in df.columns]
+    missing = missing_columns(df, required)
     if missing:
         print("Error: {} is missing these columns: {}".format(
             filename, ", ".join(missing)))
@@ -366,35 +404,77 @@ def choose_provider_to_save(ranked_df):
 # Saving and viewing estimates
 # ---------------------------------------------------------------------------
 
+def ensure_parent_folder(path):
+    """Create the folder that will hold a file, if it does not exist."""
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+
+
+def read_json_file(path, expected_type):
+    """Safely read a JSON file.
+
+    Returns (data, error_message). Missing or empty files return an empty
+    value of expected_type with no error. Corrupted or wrong-shaped JSON
+    returns an empty value plus a readable error message, so callers can
+    handle it without crashing.
+    """
+    if not os.path.exists(path):
+        return expected_type(), ""
+
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            content = file.read().strip()
+    except OSError as error:
+        return expected_type(), (
+            "Could not read {}: {}".format(os.path.basename(path), error))
+
+    # An empty file simply means nothing has been saved yet.
+    if content == "":
+        return expected_type(), ""
+
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return expected_type(), (
+            "{} contains invalid JSON.".format(os.path.basename(path)))
+
+    if not isinstance(data, expected_type):
+        return expected_type(), (
+            "{} does not contain the expected data format.".format(
+                os.path.basename(path)))
+
+    return data, ""
+
+
+def write_json_file(path, data):
+    """Write JSON safely using a temporary file and an atomic replace.
+
+    Returns (success, error_message). The temporary file is written first so
+    a crash or permission problem cannot leave a half-written file behind.
+    """
+    try:
+        ensure_parent_folder(path)
+        temp_path = "{}.tmp".format(path)
+        with open(temp_path, "w", encoding="utf-8") as file:
+            json.dump(data, file, indent=2, ensure_ascii=False)
+        os.replace(temp_path, path)
+        return True, ""
+    except OSError as error:
+        return False, "Could not save {}: {}".format(
+            os.path.basename(path), error)
+
+
 def load_estimates(path):
     """Read saved estimates from JSON.
 
     Handles a missing file, an empty file, and corrupted JSON by returning
     an empty list so the program never crashes.
     """
-    if not os.path.exists(path):
-        return []
-
-    try:
-        with open(path, "r", encoding="utf-8") as file:
-            content = file.read().strip()
-
-        # An empty file simply means no estimates have been saved yet.
-        if content == "":
-            return []
-
-        data = json.loads(content)
-        if isinstance(data, list):
-            return data
-
-        print("Warning: estimates file is not a list. Starting fresh.")
-        return []
-    except json.JSONDecodeError:
-        print("Warning: estimates file is corrupted. Starting fresh.")
-        return []
-    except OSError as error:
-        print("Warning: could not read estimates file: {}".format(error))
-        return []
+    data, error = read_json_file(path, list)
+    if error:
+        print("Warning: {} Starting fresh.".format(error))
+    return data
 
 
 def build_estimate_record(service_row, area, provider_row=None):
@@ -433,22 +513,19 @@ def build_estimate_record(service_row, area, provider_row=None):
 
 def save_estimate(path, record):
     """Append one estimate record to the JSON file and save it."""
-    estimates = load_estimates(path)
+    estimates, error = read_json_file(path, list)
+    if error:
+        print("Warning: {} Starting fresh.".format(error))
+        estimates = []
     estimates.append(record)
 
-    # Create the "saved" folder if it does not exist yet.
-    folder = os.path.dirname(path)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-
-    try:
-        with open(path, "w", encoding="utf-8") as file:
-            json.dump(estimates, file, indent=2)
+    saved, save_error = write_json_file(path, estimates)
+    if saved:
         print("\nEstimate saved to {}".format(path))
         return True
-    except OSError as error:
-        print("Error: could not save the estimate: {}".format(error))
-        return False
+
+    print("Error: could not save the estimate: {}".format(save_error))
+    return False
 
 
 def view_saved_estimates(path):
@@ -489,6 +566,364 @@ def view_saved_estimates(path):
             print("     Provider: none selected")
 
         print("     Saved: {}".format(record.get("saved_at", "unknown")))
+
+
+# ---------------------------------------------------------------------------
+# Input validation helpers (used by the web booking forms)
+# ---------------------------------------------------------------------------
+
+def normalize_phone(phone):
+    """Keep only the digits of a phone number, so formats can be compared."""
+    return "".join(character for character in str(phone) if character.isdigit())
+
+
+def is_valid_pakistani_mobile(phone):
+    """Check a Pakistani mobile number.
+
+    Accepts formats such as 03001234567, 3001234567, +923001234567 and
+    0092 300 1234567. A valid number has 10 subscriber digits starting
+    with 3 after the country code / leading zero is removed.
+    """
+    digits = normalize_phone(phone)
+    if not digits:
+        return False
+
+    if digits.startswith("0092"):
+        digits = digits[4:]
+    elif digits.startswith("92"):
+        digits = digits[2:]
+
+    if digits.startswith("0"):
+        digits = digits[1:]
+
+    return len(digits) == 10 and digits.startswith("3")
+
+
+def is_valid_email(email):
+    """Return True for a reasonably shaped email address, or if it is empty."""
+    email = str(email).strip()
+    if email == "":
+        return True
+    return re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email) is not None
+
+
+def parse_date(date_text):
+    """Convert a YYYY-MM-DD string into a date, or return None if invalid."""
+    try:
+        return datetime.strptime(str(date_text), "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return None
+
+
+def is_today_or_future(date_text):
+    """Return True only for a valid date that is not in the past."""
+    parsed = parse_date(date_text)
+    if parsed is None:
+        return False
+    return parsed >= date.today()
+
+
+# ---------------------------------------------------------------------------
+# Finding a service or provider by ID
+# ---------------------------------------------------------------------------
+
+def get_service_row(services_df, service_id):
+    """Return the matching service row, or None if the ID is unknown."""
+    if services_df is None or services_df.empty:
+        return None
+    matches = services_df[services_df["service_id"] == service_id]
+    if matches.empty:
+        return None
+    return matches.iloc[0]
+
+
+def get_provider_row(providers_df, provider_id):
+    """Return the matching provider row, or None if the ID is unknown."""
+    if providers_df is None or providers_df.empty or provider_id is None:
+        return None
+    matches = providers_df[providers_df["provider_id"] == provider_id]
+    if matches.empty:
+        return None
+    return matches.iloc[0]
+
+
+# ---------------------------------------------------------------------------
+# Booking requests (prototype, stored locally in saved/bookings.json)
+# ---------------------------------------------------------------------------
+
+def generate_booking_id(existing_ids=None):
+    """Create a unique booking ID such as BK-20261207153012-4821."""
+    existing_ids = set(existing_ids or [])
+    while True:
+        stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+        suffix = "".join(random.choice(string.digits) for _ in range(4))
+        candidate = "BK-{}-{}".format(stamp, suffix)
+        if candidate not in existing_ids:
+            return candidate
+
+
+def build_booking_record(service_row, provider_row, customer, appointment,
+                         status="Pending"):
+    """Build a booking dictionary using only real project data.
+
+    provider_row may be None when the customer does not pick a provider.
+    """
+    record = {
+        "booking_id": "",
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "status": status,
+        "customer": {
+            "full_name": str(customer.get("full_name", "")).strip(),
+            "contact_number": str(customer.get("contact_number", "")).strip(),
+            "email": str(customer.get("email", "")).strip(),
+            "area": str(customer.get("area", "")).strip(),
+            "address": str(customer.get("address", "")).strip(),
+        },
+        "service": {
+            "service_id": str(service_row["service_id"]),
+            "service_name": str(service_row["service_name"]),
+            "category": str(service_row["category"]),
+            "min_price_pkr": int(service_row["min_price_pkr"]),
+            "max_price_pkr": int(service_row["max_price_pkr"]),
+        },
+        "provider": None,
+        "appointment": {
+            "date": str(appointment.get("date", "")).strip(),
+            "time": str(appointment.get("time", "")).strip(),
+            "description": str(appointment.get("description", "")).strip(),
+            "instructions": str(appointment.get("instructions", "")).strip(),
+        },
+        "status_history": [
+            {"status": status, "changed_at": datetime.now().isoformat(
+                timespec="seconds")},
+        ],
+    }
+
+    if provider_row is not None:
+        record["provider"] = {
+            "provider_id": str(provider_row["provider_id"]),
+            "provider_name": str(provider_row["provider_name"]),
+        }
+
+    return record
+
+
+def booking_fingerprint(record):
+    """Build a comparable key used to spot duplicate booking requests."""
+    customer = record.get("customer", {})
+    appointment = record.get("appointment", {})
+    provider = record.get("provider") or {}
+    return "|".join([
+        normalize_phone(customer.get("contact_number", "")),
+        str(record.get("service", {}).get("service_id", "")),
+        str(provider.get("provider_id", "none")),
+        str(appointment.get("date", "")),
+        str(appointment.get("time", "")),
+    ])
+
+
+def load_bookings(path=None):
+    """Read all bookings safely, returning an empty list if unavailable."""
+    if path is None:
+        path = BOOKINGS_PATH
+    data, _error = read_json_file(path, list)
+    return [item for item in data if isinstance(item, dict)]
+
+
+def load_bookings_with_status(path=None):
+    """Read bookings and also return any error message for the UI."""
+    if path is None:
+        path = BOOKINGS_PATH
+    data, error = read_json_file(path, list)
+    clean = [item for item in data if isinstance(item, dict)]
+    return clean, error
+
+
+def find_duplicate_booking(bookings, record):
+    """Return an existing non-cancelled booking with the same key, or None."""
+    key = booking_fingerprint(record)
+    for booking in bookings:
+        if booking.get("status") == "Cancelled":
+            continue
+        if booking_fingerprint(booking) == key:
+            return booking
+    return None
+
+
+def _backup_corrupted_file(path):
+    """Move a corrupted file aside so its data is not silently destroyed."""
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    backup_path = "{}.corrupt-{}".format(path, stamp)
+    try:
+        os.replace(path, backup_path)
+        return True, backup_path
+    except OSError:
+        return False, ""
+
+
+def create_booking(record, path=None):
+    """Validate, de-duplicate, assign an ID and save a booking request.
+
+    Returns (success, booking_id, message).
+    """
+    if path is None:
+        path = BOOKINGS_PATH
+    bookings, error = read_json_file(path, list)
+    if error:
+        # Do not silently overwrite a corrupted file: move it aside first.
+        backed_up, backup_path = _backup_corrupted_file(path)
+        if not backed_up:
+            return False, None, (
+                "The bookings file is corrupted and could not be backed up. "
+                "Please fix or remove saved/bookings.json.")
+        bookings = []
+
+    bookings = [item for item in bookings if isinstance(item, dict)]
+
+    duplicate = find_duplicate_booking(bookings, record)
+    if duplicate is not None:
+        return False, duplicate.get("booking_id"), (
+            "A similar booking request already exists "
+            "(ID: {}).".format(duplicate.get("booking_id")))
+
+    existing_ids = [item.get("booking_id") for item in bookings]
+    booking_id = generate_booking_id(existing_ids)
+
+    new_record = dict(record)
+    new_record["booking_id"] = booking_id
+    if not new_record.get("created_at"):
+        new_record["created_at"] = datetime.now().isoformat(
+            timespec="seconds")
+    new_record.setdefault("status", "Pending")
+    if not new_record.get("status_history"):
+        new_record["status_history"] = [{
+            "status": new_record["status"],
+            "changed_at": new_record["created_at"],
+        }]
+
+    bookings.append(new_record)
+    saved, save_error = write_json_file(path, bookings)
+    if not saved:
+        return False, None, "Could not save the booking. {}".format(save_error)
+
+    return True, booking_id, "Booking request saved."
+
+
+def cancel_booking(booking_id, path=None):
+    """Cancel a Pending booking. Returns (success, message, record).
+
+    Confirmed/Completed/Cancelled bookings cannot be cancelled here because
+    this prototype is not connected to real providers.
+    """
+    if path is None:
+        path = BOOKINGS_PATH
+    bookings, error = read_json_file(path, list)
+    if error:
+        return False, error, None
+
+    bookings = [item for item in bookings if isinstance(item, dict)]
+    for booking in bookings:
+        if booking.get("booking_id") != booking_id:
+            continue
+
+        status = booking.get("status", "Pending")
+        if status == "Cancelled":
+            return False, "This booking is already cancelled.", booking
+        if status != "Pending":
+            return False, (
+                "Only Pending booking requests can be cancelled. This booking "
+                "is '{}'.".format(status)), booking
+
+        booking["status"] = "Cancelled"
+        history = booking.get("status_history")
+        if not isinstance(history, list):
+            history = []
+        history.append({
+            "status": "Cancelled",
+            "changed_at": datetime.now().isoformat(timespec="seconds"),
+        })
+        booking["status_history"] = history
+
+        saved, save_error = write_json_file(path, bookings)
+        if not saved:
+            return False, "Could not update the booking. {}".format(
+                save_error), booking
+        return True, "Booking {} was cancelled.".format(booking_id), booking
+
+    return False, "Booking ID not found.", None
+
+
+# ---------------------------------------------------------------------------
+# Customer profile (prototype, stored locally in saved/customers.json)
+# ---------------------------------------------------------------------------
+
+EMPTY_PROFILE = {
+    "full_name": "",
+    "phone": "",
+    "email": "",
+    "default_area": "",
+    "addresses": [],
+}
+
+
+def load_profile(path=None):
+    """Load the local prototype profile, returning safe defaults."""
+    if path is None:
+        path = CUSTOMERS_PATH
+    store, _error = read_json_file(path, dict)
+    raw = store.get("default") if isinstance(store, dict) else None
+    profile = dict(EMPTY_PROFILE)
+    profile["addresses"] = []
+
+    if isinstance(raw, dict):
+        for field in ("full_name", "phone", "email", "default_area"):
+            value = raw.get(field)
+            if isinstance(value, str):
+                profile[field] = value
+        addresses = raw.get("addresses")
+        if isinstance(addresses, list):
+            profile["addresses"] = [
+                str(item) for item in addresses if str(item).strip()]
+
+    return profile
+
+
+def save_profile(profile, path=None):
+    """Save the local prototype profile. Returns (success, message)."""
+    if path is None:
+        path = CUSTOMERS_PATH
+    store, error = read_json_file(path, dict)
+    if error:
+        backed_up, _backup_path = _backup_corrupted_file(path)
+        if not backed_up:
+            return False, (
+                "The profile file is corrupted and could not be backed up.")
+        store = {}
+
+    clean_profile = {
+        "full_name": str(profile.get("full_name", "")).strip(),
+        "phone": str(profile.get("phone", "")).strip(),
+        "email": str(profile.get("email", "")).strip(),
+        "default_area": str(profile.get("default_area", "")).strip(),
+        "addresses": [
+            str(item).strip() for item in profile.get("addresses", [])
+            if str(item).strip()
+        ],
+    }
+    store["default"] = clean_profile
+
+    saved, save_error = write_json_file(path, store)
+    if not saved:
+        return False, "Could not save the profile. {}".format(save_error)
+    return True, "Profile saved."
+
+
+def ensure_data_files():
+    """Create empty bookings/profile files so the app never starts blind."""
+    if not os.path.exists(BOOKINGS_PATH):
+        write_json_file(BOOKINGS_PATH, [])
+    if not os.path.exists(CUSTOMERS_PATH):
+        write_json_file(CUSTOMERS_PATH, {"default": dict(EMPTY_PROFILE)})
 
 
 # ---------------------------------------------------------------------------
